@@ -12,6 +12,8 @@ const root = await realpath(process.env.DOWNLOAD_ROOT || resolve('downloads'));
 const index = await readFile(new URL('./index.html', import.meta.url));
 const password = process.env.HARBOR_PASSWORD;
 const publicURL = process.env.HARBOR_PUBLIC_URL && new URL(process.env.HARBOR_PUBLIC_URL);
+const webOrigin = process.env.HARBOR_WEB_ORIGIN;
+const firebaseKey = process.env.FIREBASE_WEB_API_KEY;
 const localOnly = ['127.0.0.1', '::1'].includes(host);
 if (!process.env.QB_PASSWORD || ((!localOnly || publicURL) && !password)) {
   throw new Error('Set QB_PASSWORD. Remote access also requires HARBOR_PASSWORD.');
@@ -65,6 +67,16 @@ async function requestQB(path, body, retry = true) {
   }
   if (!response.ok) throw new RequestError(502, 'qBittorrent rejected the request (HTTP ' + response.status + ').');
   return response;
+}
+
+async function verifyFirebaseToken(token) {
+  if (!firebaseKey) throw new RequestError(503, 'Firebase access is not configured on this host.');
+  const response = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + firebaseKey, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idToken: token }), signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new RequestError(401, 'Sign in to Swarm and reconnect this host.');
+  return response.json();
 }
 
 async function qbJSON(path) {
@@ -190,19 +202,34 @@ http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   try {
+    const origin = req.headers.origin;
+    const allowedOrigins = [webOrigin, 'http://localhost:4280', 'http://127.0.0.1:4280'].filter(Boolean);
+    if (origin && allowedOrigins.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Accept-Ranges, Content-Range');
+    }
+    if (req.method === 'OPTIONS') {
+      if (!origin || !allowedOrigins.includes(origin)) throw new RequestError(403, 'This website origin is not allowed.');
+      return res.writeHead(204).end();
+    }
     const authority = req.headers.host || '';
-    const allowed = ['localhost:' + port, '127.0.0.1:' + port, '[::1]:' + port];
-    if (publicURL) allowed.push(publicURL.host);
-    if (!allowed.includes(authority)) throw new RequestError(403, 'Unrecognized host.');
-    if (!authorized(req)) {
+    const allowedHosts = ['localhost:' + port, '127.0.0.1:' + port, '[::1]:' + port];
+    if (publicURL) allowedHosts.push(publicURL.host);
+    if (!allowedHosts.includes(authority)) throw new RequestError(403, 'Unrecognized host.');
+    const url = new URL(req.url, 'http://localhost');
+    if (origin && (url.pathname.startsWith('/api/') || url.pathname === '/download')) {
+      if (!allowedOrigins.includes(origin)) throw new RequestError(403, 'This website origin is not allowed.');
+      const token = req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+      if (!token) throw new RequestError(401, 'Sign in to Swarm first.');
+      await verifyFirebaseToken(token);
+    } else if (!authorized(req)) {
       res.setHeader('WWW-Authenticate', 'Basic realm="Harbor Fetch"');
       return json(res, 401, { error: 'Sign in to Harbor Fetch.' });
     }
-    const url = new URL(req.url, 'http://localhost');
     if (req.method === 'POST' && url.pathname === '/api/add') {
-      const origin = req.headers.origin;
-      const expectedOrigin = authority === publicURL?.host ? publicURL.origin : 'http://' + authority;
-      if (origin && origin !== expectedOrigin) throw new RequestError(403, 'Cross-site submission denied.');
       await add(req);
       return json(res, 200, { ok: true });
     }

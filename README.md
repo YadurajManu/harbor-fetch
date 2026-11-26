@@ -94,3 +94,24 @@ Serve the site over HTTPS so browsers can use its secure session cookie.
 Set `SWARM_DATA_DIR` to a persistent, private directory on the server.
 The default is `web/.data/`, excluded from Git. Use a single server with
 persistent disk for this version.
+
+## Swarm user dashboard
+
+The signed-in dashboard is served at `/dashboard`. It calls the Harbor Fetch
+host configured in the dashboard and submits the Firebase user's ID token.
+Configure `HARBOR_WEB_ORIGIN` on the Harbor host to match the deployed Swarm
+site origin, and set `FIREBASE_WEB_API_KEY` to the web app key from
+`web/lib/firebase-config.json`. The host validates Firebase tokens before
+serving cross-origin transfer data. Local dashboard development allows port
+4280. Keep Harbor bound to loopback and use a private HTTPS tunnel for access
+from devices outside that computer.
+
+The website uses Firebase Auth directly. The CLI account API at
+`/api/cli/signup` and `/api/cli/login` uses the same Firebase project. Set
+`SWARM_SITE` to the deployed website origin when signing in from the CLI.
+
+Open the signed-in transfer workspace at `/dashboard`. Sign in first, enter
+the Harbor host address, and choose **Connect**. The host must be configured
+with the deployed website's exact origin in `HARBOR_WEB_ORIGIN` and the
+Firebase web API key in `FIREBASE_WEB_API_KEY`. For local development, port
+4280 is allowed by default. Restart Harbor after changing either setting.
