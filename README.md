@@ -76,3 +76,21 @@ With Harbor running at its local default URL, run `python3 tests/live.py`. It
 adds small synthetic test transfers and verifies the upload, URL, progress, and
 file download paths. It also verifies magnet submission. The test transfers
 appear in qBittorrent with names prefixed by `harbor-check-`.
+
+## Swarm website
+
+The Next.js site lives in `web/`. Use Node.js 22.13 or newer.
+
+    cd web
+    npm ci
+    npm run dev
+
+Open the local URL printed by Next.js. The home page, searchable guide and legal
+pages are public. Registration, login and logout use a local SQLite database.
+The account pages and the self-hosted transfer engine run separately.
+
+For a production build, run `npm run build` and `npm start` inside `web/`.
+Serve the site over HTTPS so browsers can use its secure session cookie.
+Set `SWARM_DATA_DIR` to a persistent, private directory on the server.
+The default is `web/.data/`, excluded from Git. Use a single server with
+persistent disk for this version.
