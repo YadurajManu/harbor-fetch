@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import {input,password,select,confirm} from '@inquirer/prompts';
-import {mkdir,readFile,writeFile,rename,stat} from 'node:fs/promises';
+import {mkdir,readFile,writeFile,rename,stat,statfs} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join,extname} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {clean,row} from './display.js';
+import {clean,row,color,mark,bytes} from './display.js';
 
 const dir = process.env.SWARM_CONFIG_DIR || join(process.env.LOCALAPPDATA || homedir(),'.swarm');
 const file = join(dir,'config.json');
@@ -93,7 +93,48 @@ async function add(source) {
   console.log('Submitted. Downloads are saved by your qBittorrent host.');
 }
 async function list() {return (await qb('info')).json();}
-const banner = process.stdout.isTTY && !process.env.NO_COLOR ? '\x1b[1;92mSWARM\x1b[0m' : 'SWARM';
+const banner = `${color.accent(mark[0])}  ${color.bold('SWARM')}`;
+const localEngine = value => ['localhost','127.0.0.1','[::1]'].includes(new URL(value).hostname);
+async function checkEngine() {
+  if (!process.stdout.isTTY) return list();
+  const frames = process.env.SWARM_ASCII ? ['|', '/', '-', '\\'] : ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
+  let frame = 0;
+  const timer = setInterval(() => {
+    process.stdout.write(`\r  Engine    ${color.accent(frames[frame++ % frames.length])} Checking qBittorrent…`);
+  }, 90);
+  try { return await list(); }
+  finally { clearInterval(timer); process.stdout.write('\r\x1b[2K'); }
+}
+async function home() {
+  console.log(`\n${banner}  ${color.muted('TRANSFER CONSOLE')}`);
+  console.log(color.muted('────────────────────────────────────────────────────────'));
+  let rows = null;
+  let engineStatus = color.bad('● Offline');
+  if (config.qb && config.qbSession) {
+    try { rows = await checkEngine(); engineStatus = color.good('● Connected'); }
+    catch { engineStatus = color.warn('● Needs attention'); }
+  } else engineStatus = color.muted('○ Not connected');
+  const active = rows?.filter(t => Number(t.progress) < 1 && !/paused|stopped|error|missingFiles/i.test(t.state)).length ?? 0;
+  console.log(`  Engine    ${engineStatus}${config.qb ? color.muted('  ' + clean(new URL(config.qb).host)) : ''}`);
+  console.log(`  Account   ${config.refreshToken ? color.good('● Signed in') : color.muted('○ Signed out')}`);
+  console.log(`  Transfers ${rows ? `${active} active  ·  ${rows.length} total` : color.muted('Connect engine to see queue')}`);
+  let storage = 'Managed by qBittorrent';
+  if (rows && config.qb && localEngine(config.qb)) {
+    try {
+      const origin = endpoint(config.qb);
+      const response = await request(origin + '/api/v2/app/preferences', { headers: { Cookie: config.qbSession, Referer: origin } });
+      if (response.ok) {
+        const savePath = (await response.json()).save_path;
+        if (savePath) {
+          const disk = await statfs(savePath);
+          storage = `${bytes(disk.bavail * disk.bsize)} free  ·  ${clean(savePath)}`;
+        }
+      }
+    } catch { /* Path may be on another volume or unavailable to this CLI host. */ }
+  }
+  console.log(`  Storage   ${color.muted(storage)}`);
+  console.log(color.muted('────────────────────────────────────────────────────────') + '\n');
+}
 async function transfers(watch) {
   let frame=0;
   const live=watch && process.stdout.isTTY;
@@ -102,7 +143,7 @@ async function transfers(watch) {
     do {
       const rows=await list();
       if(live) process.stdout.write('\x1b[H\x1b[J');
-      console.log(banner+'   /   Transfers\n\n'+(rows.map(t=>row(t,frame)).join('\n\n') || 'Queue empty. Use swarm add.')+(live?'\n\nCtrl+C to leave. Downloads continue.':''));
+      console.log(`${banner}  ${color.muted('/')}  ${color.bold('TRANSFERS')}\n\n${(rows.map(t=>row(t,frame,live)).join('\n\n') || 'Queue empty. Use swarm add.')}${live?'\n\n'+color.muted('Ctrl+C to leave. Downloads continue.'):''}`);
       if(live) {frame++;await sleep(1000);}
     } while(live);
   } finally {if(live) restore();}
@@ -127,10 +168,36 @@ async function run(cmd,args) {
   if(cmd) throw Error('Unknown command. Run swarm --help.');
   interactive();
   while(true) {
-    const choices=[['View transfers','list'],['Watch live','watch'],['Add a transfer','add'],['Connect transfer engine','setup'],['Install Windows engine','install-engine'],['Create account','signup'],['Log in','login'],['Account status','whoami'],['Log out','logout'],['Exit','exit']];
-    const choice=await select({message:banner+'   /   Choose an action',choices:choices.map(([name,value])=>({name,value}))});
-    if(choice==='exit') return;
-    try {await run(choice,[]);} catch(e){if(e.name==='ExitPromptError') throw e;console.error(clean(e.message));}
+    await home();
+    const group = await select({message:'Choose a workspace',choices:[
+      {name:'Transfers',value:'transfers',description:'Add, review, or monitor downloads'},
+      {name:'Account',value:'account',description:'Sign in and manage your Swarm account'},
+      {name:'Setup',value:'setup',description:'Connect qBittorrent or install the Windows engine'},
+      {name:'Exit',value:'exit',description:'Close Swarm; transfers continue in qBittorrent'},
+    ]});
+    if(group==='exit') return;
+    const groups = {
+      transfers:[
+        {name:'View transfer queue',value:'list',description:'See progress, state, peers, and speed'},
+        {name:'Watch transfers live',value:'watch',description:'Refresh progress and ETA every second'},
+        {name:'Add a transfer',value:'add',description:'Paste a magnet, HTTPS link, or .torrent path'},
+        {name:'Back to home',value:'back'},
+      ],
+      account:[
+        {name:config.refreshToken?'Account status':'Log in',value:config.refreshToken?'whoami':'login',description:config.refreshToken?'Check the signed-in account':'Sign in to Swarm'},
+        {name:'Create an account',value:'signup',description:'Create a Swarm account'},
+        ...(config.refreshToken?[{name:'Log out',value:'logout',description:'Remove this device session'}]:[]),
+        {name:'Back to home',value:'back'},
+      ],
+      setup:[
+        {name:config.qb?'Reconnect transfer engine':'Connect transfer engine',value:'setup',description:'Link Swarm to the qBittorrent Web UI'},
+        ...(process.platform==='win32'?[{name:'Install Windows engine',value:'install-engine',description:'Install qBittorrent with winget'}]:[]),
+        {name:'Back to home',value:'back'},
+      ],
+    };
+    const action = await select({message:`${group[0].toUpperCase()+group.slice(1)}  ·  choose an action`,choices:groups[group]});
+    if(action==='back') continue;
+    try {await run(action,[]);} catch(e){if(e.name==='ExitPromptError') throw e;console.error(color.bad(clean(e.message)));}
   }
 }
 process.once('SIGINT',()=>{if(process.stdout.isTTY)restore();process.exit(0);});

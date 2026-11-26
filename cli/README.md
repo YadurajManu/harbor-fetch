@@ -3,7 +3,9 @@
 Install Node.js 22.13 or later. From this directory run `npm install -g .`.
 After npm publication the registry install command is `npm install -g @swarm-fetch/cli`.
 
-Run `swarm` to open the arrow-key menu. On Windows run `swarm install-engine`
+Run `swarm` for the home screen and grouped Transfers, Account, and Setup menus.
+The home screen reports engine status, account sign-in state, queue counts, and
+free space when qBittorrent is local. On Windows run `swarm install-engine`
 to launch winget for qBittorrent. Open qBittorrent and enable its Web UI
 under Tools → Options → Web UI. Choose a password. Run `swarm setup` and
 enter that Web UI address and credentials. The default is http://127.0.0.1:8080.
@@ -15,9 +17,10 @@ For an existing qBittorrent 5 installation, start at setup.
     swarm list
 
 Quote magnets when pasting them in PowerShell. Downloads stay in the engine’s
-configured download folder. The live queue shows completion, location, speed
-and the engine’s ETA. Ctrl+C closes the view and leaves the engine running.
-Redirecting output produces a single snapshot.
+configured download folder. The transfer view shows progress, state, peers,
+speed, and ETA. Ctrl+C closes the live view and leaves the engine running.
+Redirecting output produces a static snapshot. Set `NO_COLOR=1` to disable
+colors or `SWARM_ASCII=1` for an ASCII-only mark, spinner, and progress bar.
 
 ## Accounts
 
