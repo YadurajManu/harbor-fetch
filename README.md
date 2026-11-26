@@ -1,0 +1,65 @@
+# Harbor Fetch
+
+A private browser dashboard for submitting magnets, direct torrent URLs and
+`.torrent` files to qBittorrent. It follows progress automatically and serves
+completed files from a dedicated storage directory. Files retain their original quality.
+
+## Install and run
+
+1. Install [qBittorrent](https://www.qbittorrent.org/download) 5.x and
+   [Node.js](https://nodejs.org/) 22 or newer.
+2. Open qBittorrent and enable **Web User Interface (Remote control)** in its
+   settings. Prefer a Web UI bound to `127.0.0.1` on port `8080`. Set a Web UI
+   username and password. Keep qBittorrent running.
+3. Run `./start.sh` from this repository and enter the qBittorrent password when
+   prompted. The default username is `admin`. Set `QB_USER` if yours differs or
+   `QB_URL` for a different Web UI port.
+4. Open [Harbor Fetch](http://127.0.0.1:4173). Paste a magnet or direct torrent
+   URL, or choose a `.torrent` file. Click **Add torrent**. Open its file list
+   once the transfer starts and select a completed file to download it.
+
+Both processes run on the same host and read the same disk. An attached drive
+works too. For example, run
+`DOWNLOAD_ROOT="/Volumes/Media/Harbor" ./start.sh`. The available capacity is
+the free space on that disk. Keep qBittorrent's automatic torrent management
+disabled for transfers submitted by Harbor if it moves files out of that directory.
+
+## Access from Ethernet, Wi-Fi or a hotspot
+
+When using the app on its host, the loopback URL is independent of which network
+interface is connected. qBittorrent still needs an internet connection that can
+reach the swarm. The app uses the system routing table and makes no changes to
+DNS, adapters, proxy settings, or the qBittorrent listening port.
+
+For Seedr-style remote use, run both programs on a computer that can reach
+BitTorrent peers. A home computer with an attached drive works. Keep both
+programs running and disable sleep when it should accept transfers.
+
+For private HTTPS access from another device, install Tailscale on both devices
+and sign in to the same tailnet. Run `tailscale serve --bg http://127.0.0.1:4173`
+on the host and note the HTTPS URL it prints. Stop Harbor and restart it with
+that exact URL as `HARBOR_PUBLIC_URL`, without a trailing path, and set a strong
+`HARBOR_PASSWORD` using your secret environment or an interactive shell prompt.
+Open the HTTPS URL from the other device and sign in as `harbor` with that
+password. Keep Harbor bound to loopback and use Serve for private access.
+
+See the [Tailscale Serve guide](https://tailscale.com/kb/1242/tailscale-serve).
+Run `tailscale serve reset` on a dedicated Harbor host to clear its Serve
+configuration if you no longer want remote access.
+
+## Configuration
+
+| Variable | Default |
+|---|---|
+| `QB_URL` | `http://127.0.0.1:8080` |
+| `QB_USER` | `admin` |
+| `QB_PASSWORD` | Prompted by the launcher |
+| `DOWNLOAD_ROOT` | `downloads/` in this repository |
+| `HARBOR_HOST` | `127.0.0.1` |
+| `HARBOR_PORT` | `4173` |
+| `HARBOR_PUBLIC_URL` | Unset. Set to the private reverse proxy HTTPS origin |
+| `HARBOR_PASSWORD` | Unset on loopback. Set for remote use |
+
+Harbor is a single-operator app. HTTP(S) torrent URLs are fetched from the
+qBittorrent host, so give account access only to trusted operators. Keep the
+downloads directory dedicated to Harbor and writable only by its operator.
