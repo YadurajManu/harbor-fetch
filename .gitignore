@@ -5,3 +5,4 @@ node_modules/
 /downloads/
 /web/.next/
 /web/.data/
+.env

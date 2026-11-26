@@ -32,24 +32,34 @@ async function request(url,options={}) {
 function cookie(response) {return response.headers.getSetCookie()[0]?.split(';')[0];}
 function interactive() {if(!process.stdin.isTTY) throw Error('This command needs an interactive terminal. Run swarm --help for scripted options.');}
 async function account(action) {
-  const site = endpoint(process.env.SWARM_SITE || config.site || 'http://127.0.0.1:4280');
-  const headers = {'Content-Type':'application/json'};
-  if(config.site === site && config.session) headers.Cookie = config.session;
-  let body = {};
-  if (['signup','login'].includes(action)) {
+  const site=endpoint(process.env.SWARM_SITE||config.site||'http://127.0.0.1:4280');
+  const firebaseKey=process.env.SWARM_FIREBASE_API_KEY||config.firebaseKey||(await (async()=>{const r=await request(site+'/api/cli/config');if(!r.ok)throw Error('Could not load Firebase project settings.');return (await r.json()).apiKey})());
+  config.firebaseKey=firebaseKey;
+  let body={};
+  if(['signup','login'].includes(action)){
     interactive();
-    body.email = await input({message:'Swarm account email'});
-    body.password = await password({message:action==='signup'?'Choose a password (12+ characters)':'Account password',mask:'*'});
+    body.email=await input({message:'Swarm account email'});
+    body.password=await password({message:action==='signup'?'Choose a password (12+ characters)':'Account password',mask:'*'});
+    const r=await request(site+'/api/cli/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const data=await r.json().catch(()=>({}));
+    if(!r.ok)throw Error(data.error||'Could not authenticate with Swarm.');
+    config.site=site;config.refreshToken=data.refreshToken;
+    await save();
+    console.log('Signed in as '+clean(data.email));
+    return;
   }
-  const r = await request(site+'/api/cli/'+action,{method:action==='me'?'GET':'POST',headers,body:action==='me'?undefined:JSON.stringify(body)});
-  const data = await r.json().catch(()=>({error:'This server does not provide the Swarm CLI account API.'}));
-  if(!r.ok) throw Error(data.error || 'Session expired. Run swarm login.');
-  if(action==='me') return console.log(clean(data.email));
-  if(action!=='logout' && !cookie(r)) throw Error('The account server returned no session.');
-  config.site=site;
-  config.session=action==='logout'?undefined:cookie(r);
-  await save();
-  console.log(action==='logout'?'Signed out.':'Signed in as '+clean(data.email));
+  if(action==='logout'){
+    delete config.refreshToken;await save();console.log('Signed out.');return;
+  }
+  if(!config.refreshToken)throw Error('Sign in first with swarm login.');
+  const r=await request('https://securetoken.googleapis.com/v1/token?key='+firebaseKey,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'refresh_token',refresh_token:config.refreshToken})});
+  const data=await r.json().catch(()=>({}));
+  if(!r.ok)throw Error('Session expired. Run swarm login.');
+  config.refreshToken=data.refresh_token;await save();
+  const user=await request('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key='+firebaseKey,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({idToken:data.id_token})});
+  const profile=await user.json();
+  if(!user.ok)throw Error('Could not verify Firebase account.');
+  console.log(clean(profile.users?.[0]?.email||'Signed in'));
 }
 async function setup() {
   const origin=endpoint(process.env.SWARM_QB_URL || (process.stdin.isTTY ? await input({message:'qBittorrent Web UI address',default:config.qb || 'http://127.0.0.1:8080'}) : config.qb || 'http://127.0.0.1:8080'));
