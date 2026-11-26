@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harbor Fetch</title>
+<style>
+:root{color-scheme:dark;--base:#0b1421;--panel:#101e2c;--line:#284052;--ink:#f1efe7;--muted:#a4b6c2;--cyan:#85dfd9;--error:#ffc4b8;--mono:ui-monospace,SFMono-Regular,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 0 0,#193046 0,transparent 40rem),var(--base);color:var(--ink);font:16px/1.5 Avenir,"Avenir Next",system-ui,sans-serif;min-height:100vh}
+main,header>div{max-width:1100px;margin:auto;padding-inline:clamp(20px,5vw,56px)}
+header{border-bottom:1px solid var(--line);background:#0e1b28}
+header>div{display:flex;align-items:center;justify-content:space-between;min-height:72px;gap:10px}
+.brand{display:flex;align-items:center;gap:12px;font-weight:740;letter-spacing:-.02em}
+.mark{display:grid;place-items:center;width:34px;height:34px;background:var(--cyan);color:#08252c;border-radius:8px;font:bold 21px var(--mono)}
+.connection{font:12px var(--mono);color:var(--muted);display:flex;align-items:center;gap:8px}
+.connection::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.connection[data-mode="online"]{color:var(--cyan)}
+.connection[data-mode="offline"]{color:var(--error)}
+main{padding-block:clamp(35px,6vw,72px)}
+h1,h2,h3,p{margin:0}
+h1{font:normal clamp(42px,8vw,68px)/1.04 Georgia,serif;letter-spacing:-.045em;margin-bottom:12px}
+h2{font-size:21px;letter-spacing:-.035em}
+h3{font-size:16px;overflow-wrap:anywhere}
+.intro,.hint,.empty,.metrics,.storage{color:var(--muted)}
+.intro{max-width:46ch}
+form,.queue{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+form{margin-block:28px 44px;padding:clamp(16px,4vw,26px)}
+form[data-drag="true"]{outline:2px dashed var(--cyan);outline-offset:-4px}
+label{display:block;font-size:14px;font-weight:650;margin-bottom:8px}
+input,button,summary{font:inherit}
+.controls{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px}
+input[type=text]{width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:6px;background:#0a1420;color:var(--ink)}
+input[type=file]{max-width:100%;font-size:14px;color:var(--muted)}
+button,input::file-selector-button{border:1px solid transparent;border-radius:6px;background:var(--cyan);color:#10262c;padding:10px 15px;font-weight:740;cursor:pointer}
+input::file-selector-button{background:#243c4b;color:var(--ink);margin-right:10px;font-weight:650;padding:7px 10px}
+button:hover{background:#abeee9}
+button:disabled{opacity:.58;cursor:wait}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+.file-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px}
+.file-row label{margin:0}
+.hint{font-size:13px}
+#notice:not(:empty){margin-top:14px;font-size:14px;color:var(--cyan)}
+#notice[data-error=true]{color:var(--error)}
+.queue-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.storage,.metrics{font:12px/1.6 var(--mono)}
+.empty{padding:26px}
+.transfer{padding:18px 22px}
+.transfer+.transfer{border-top:1px solid var(--line)}
+.transfer-top,.metrics,.file-line{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.state{font:12px var(--mono);color:var(--cyan);white-space:nowrap}
+progress{display:block;width:100%;height:7px;margin:13px 0 6px;border:0;appearance:none;background:#253e50;border-radius:4px;overflow:hidden}
+progress::-webkit-progress-bar{background:#253e50}
+progress::-webkit-progress-value{background:var(--cyan)}
+progress::-moz-progress-bar{background:var(--cyan)}
+details{margin-top:12px;font-size:14px}
+summary{color:var(--cyan);cursor:pointer;width:max-content;max-width:100%}
+.file-list{list-style:none;margin:10px 0 0;padding:0}
+.file-line{border-top:1px solid var(--line);padding-block:9px}
+.file-line span{overflow-wrap:anywhere}
+a{color:var(--cyan)}
+@media(max-width:500px){.controls{grid-template-columns:1fr}.transfer{padding:15px}.transfer-top{flex-wrap:wrap}.metrics{gap:4px;flex-wrap:wrap}.connection{font-size:11px}}
+</style>
+</head>
+<body>
+<header><div>
+  <div class="brand"><span class="mark" aria-hidden="true">↓</span> Harbor Fetch</div>
+  <div class="connection" id="connection" role="status">Connecting</div>
+</div></header>
+<main>
+  <h1>Bring files ashore.</h1>
+  <p class="intro">Add a torrent, track its progress, and download the finished files from your browser.</p>
+  <form id="add-form">
+    <label for="source">Magnet or torrent URL</label>
+    <div class="controls">
+      <input type="text" id="source" placeholder="magnet:?… or https://…" autocomplete="off" spellcheck="false">
+      <button type="submit" id="submit">Add transfer</button>
+    </div>
+    <div class="file-row">
+      <label for="torrent" class="hint">Or upload a .torrent file</label>
+      <input type="file" id="torrent" accept=".torrent,application/x-bittorrent">
+    </div>
+    <p id="notice" role="status"></p>
+  </form>
+  <section aria-labelledby="queue-title">
+    <div class="queue-head">
+      <h2 id="queue-title">Transfers</h2>
+      <p class="storage" id="storage"></p>
+    </div>
+    <div class="queue" id="queue"><p class="empty">Loading transfers…</p></div>
+  </section>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const form = byId('add-form');
+const source = byId('source');
+const torrent = byId('torrent');
+const submit = byId('submit');
+const notice = byId('notice');
+const queue = byId('queue');
+const connection = byId('connection');
+const rows = new Map();
+let refreshing = false;
+
+function element(tag, content, className) {
+  const node = document.createElement(tag);
+  if (content !== undefined) node.textContent = content;
+  if (className) node.className = className;
+  return node;
+}
+
+function bytes(value) {
+  if (!Number.isFinite(value) || value < 0) return '—';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  const unit = value ? Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1) : 0;
+  return (value / 1024 ** unit).toFixed(unit ? 1 : 0) + ' ' + units[unit];
+}
+
+async function api(path, options) {
+  const response = await fetch(path, { ...options, cache: 'no-store' });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Request failed (' + response.status + ').');
+  return data;
+}
+
+function showNotice(message, error = false) {
+  notice.textContent = message;
+  notice.dataset.error = error;
+}
+
+function transferState(transfer, complete) {
+  const status = {
+    error: 'Error', missingFiles: 'Files missing', metaDL: 'Fetching metadata',
+    forcedMetaDL: 'Fetching metadata', stalledDL: 'Waiting for peers',
+    checkingDL: 'Checking files', checkingUP: 'Checking files', checkingResumeData: 'Checking files',
+    pausedDL: 'Stopped', stoppedDL: 'Stopped', queuedDL: 'Queued', moving: 'Moving files'
+  };
+  return status[transfer.state] || (complete ? 'Complete' : transfer.dlspeed > 0 ? 'Downloading' : 'Connecting');
+}
+
+async function loadFiles(hash, list) {
+  list.replaceChildren(element('li', 'Loading files…'));
+  try {
+    const { files } = await api('/api/files?' + new URLSearchParams({ hash }));
+    list.replaceChildren();
+    for (const file of files) {
+      const row = element('li', undefined, 'file-line');
+      const name = element('span', file.name + ' · ' + bytes(file.size));
+      const action = file.progress >= 1 ? element('a', 'Download') : element('span', 'Incomplete');
+      if (action.tagName === 'A') {
+        action.href = '/download?' + new URLSearchParams({ hash, index: file.index });
+        action.setAttribute('aria-label', 'Download ' + file.name);
+      }
+      row.append(name, action);
+      list.append(row);
+    }
+    if (!files.length) list.append(element('li', 'No files available.'));
+  } catch (error) {
+    list.replaceChildren(element('li', error.message + ' Reopen Files to retry.'));
+  }
+}
+
+function makeRow(hash) {
+  const row = element('article', undefined, 'transfer');
+  const top = element('div', undefined, 'transfer-top');
+  const title = element('h3');
+  const state = element('span', undefined, 'state');
+  top.append(title, state);
+  const bar = element('progress');
+  bar.max = 1;
+  const metrics = element('div', undefined, 'metrics');
+  const amount = element('span');
+  const speed = element('span');
+  metrics.append(amount, speed);
+  const details = element('details');
+  const list = element('ul', undefined, 'file-list');
+  details.append(element('summary', 'Files'), list);
+  details.addEventListener('toggle', () => {
+    if (details.open) loadFiles(hash, list);
+  });
+  row.append(top, bar, metrics, details);
+  const parts = { row, title, state, bar, amount, speed, details };
+  rows.set(hash, parts);
+  queue.append(row);
+  return parts;
+}
+
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const { transfers, freeBytes } = await api('/api/transfers');
+    connection.textContent = 'Connected';
+    connection.dataset.mode = 'online';
+    byId('storage').textContent = Number.isFinite(freeBytes) ? bytes(freeBytes) + ' free' : '';
+    const active = new Set(transfers.map(transfer => transfer.hash));
+    for (const [hash, parts] of rows) {
+      if (!active.has(hash)) {
+        parts.row.remove();
+        rows.delete(hash);
+      }
+    }
+    queue.querySelector('.empty')?.remove();
+    if (!transfers.length) queue.append(element('p', 'No transfers yet. Add a link or a .torrent file above.', 'empty'));
+    for (const transfer of transfers) {
+      const parts = rows.get(transfer.hash) || makeRow(transfer.hash);
+      const complete = transfer.progress >= 1;
+      parts.title.textContent = transfer.name;
+      parts.state.textContent = transferState(transfer, complete);
+      parts.bar.value = transfer.progress || 0;
+      parts.bar.setAttribute('aria-label', transfer.name + ' progress');
+      parts.amount.textContent = Math.floor((transfer.progress || 0) * 100) + '% · ' + bytes(transfer.downloaded) + ' / ' + bytes(transfer.total_size);
+      parts.speed.textContent = bytes(transfer.dlspeed) + '/s';
+      parts.details.hidden = !complete;
+    }
+  } catch (error) {
+    connection.textContent = 'Disconnected';
+    connection.dataset.mode = 'offline';
+    if (!rows.size) queue.replaceChildren(element('p', error.message + ' Retrying automatically…', 'empty'));
+  } finally {
+    refreshing = false;
+  }
+}
+
+async function addTransfer(file, url) {
+  if (submit.disabled) return;
+  if (!file && !url) return showNotice('Enter a magnet or torrent URL, or choose a .torrent file.', true);
+  if (file && url) return showNotice('Choose one source. Clear the URL or remove the selected file.', true);
+  if (file && !file.name.toLowerCase().endsWith('.torrent')) return showNotice('Choose a .torrent file.', true);
+  submit.disabled = true;
+  showNotice('Adding transfer…');
+  try {
+    await api('/api/add', {
+      method: 'POST',
+      headers: { 'Content-Type': file ? 'application/x-bittorrent' : 'application/json' },
+      body: file || JSON.stringify({ url })
+    });
+    form.reset();
+    showNotice('Transfer added.');
+    await refresh();
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  addTransfer(torrent.files[0], source.value.trim());
+});
+form.addEventListener('dragover', event => {
+  if (!event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault();
+  form.dataset.drag = 'true';
+});
+form.addEventListener('dragleave', event => {
+  if (!form.contains(event.relatedTarget)) delete form.dataset.drag;
+});
+form.addEventListener('drop', event => {
+  if (!event.dataTransfer.files.length) return;
+  event.preventDefault();
+  delete form.dataset.drag;
+  if (event.dataTransfer.files.length !== 1) return showNotice('Drop one .torrent file at a time.', true);
+  addTransfer(event.dataTransfer.files[0], '');
+});
+refresh();
+setInterval(refresh, 2500);
+</script>
+</body>
+</html>
