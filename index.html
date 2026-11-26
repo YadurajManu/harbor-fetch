@@ -190,8 +190,10 @@ async function refresh() {
   refreshing = true;
   try {
     const { transfers, freeBytes } = await api('/api/transfers');
-    connection.textContent = 'Connected';
-    connection.dataset.mode = 'online';
+    if (connection.dataset.mode !== 'online') {
+      connection.textContent = 'Connected';
+      connection.dataset.mode = 'online';
+    }
     byId('storage').textContent = Number.isFinite(freeBytes) ? bytes(freeBytes) + ' free' : '';
     const active = new Set(transfers.map(transfer => transfer.hash));
     for (const [hash, parts] of rows) {
@@ -214,8 +216,10 @@ async function refresh() {
       parts.details.hidden = !complete;
     }
   } catch (error) {
-    connection.textContent = 'Disconnected';
-    connection.dataset.mode = 'offline';
+    if (connection.dataset.mode !== 'offline') {
+      connection.textContent = 'Disconnected';
+      connection.dataset.mode = 'offline';
+    }
     if (!rows.size) queue.replaceChildren(element('p', error.message + ' Retrying automatically…', 'empty'));
   } finally {
     refreshing = false;

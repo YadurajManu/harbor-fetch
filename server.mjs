@@ -11,9 +11,10 @@ const qb = new URL(process.env.QB_URL || 'http://127.0.0.1:8080').origin;
 const root = await realpath(process.env.DOWNLOAD_ROOT || resolve('downloads'));
 const index = await readFile(new URL('./index.html', import.meta.url));
 const password = process.env.HARBOR_PASSWORD;
+const publicURL = process.env.HARBOR_PUBLIC_URL && new URL(process.env.HARBOR_PUBLIC_URL);
 const localOnly = ['127.0.0.1', '::1'].includes(host);
-if (!process.env.QB_PASSWORD || (!localOnly && !password)) {
-  throw new Error('Set QB_PASSWORD. Non-loopback listeners also require HARBOR_PASSWORD.');
+if (!process.env.QB_PASSWORD || ((!localOnly || publicURL) && !password)) {
+  throw new Error('Set QB_PASSWORD. Remote access also requires HARBOR_PASSWORD.');
 }
 
 class RequestError extends Error {
@@ -88,6 +89,8 @@ async function add(req) {
   const type = req.headers['content-type']?.split(';')[0];
   const form = new FormData();
   form.set('savepath', root);
+  form.set('autoTMM', 'false');
+  form.set('stopped', 'false');
   if (type === 'application/json') {
     let value;
     try {
@@ -171,8 +174,7 @@ http.createServer(async (req, res) => {
   try {
     const authority = req.headers.host || '';
     const allowed = ['localhost:' + port, '127.0.0.1:' + port, '[::1]:' + port];
-    const configured = process.env.HARBOR_PUBLIC_URL && new URL(process.env.HARBOR_PUBLIC_URL);
-    if (configured) allowed.push(configured.host);
+    if (publicURL) allowed.push(publicURL.host);
     if (!allowed.includes(authority)) throw new RequestError(403, 'Unrecognized host.');
     if (!authorized(req)) {
       res.setHeader('WWW-Authenticate', 'Basic realm="Harbor Fetch"');
@@ -181,7 +183,7 @@ http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (req.method === 'POST' && url.pathname === '/api/add') {
       const origin = req.headers.origin;
-      const expectedOrigin = authority === configured?.host ? configured.origin : 'http://' + authority;
+      const expectedOrigin = authority === publicURL?.host ? publicURL.origin : 'http://' + authority;
       if (origin && origin !== expectedOrigin) throw new RequestError(403, 'Cross-site submission denied.');
       await add(req);
       return json(res, 200, { ok: true });

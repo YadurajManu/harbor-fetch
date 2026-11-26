@@ -15,14 +15,13 @@ completed files from a dedicated storage directory. Files retain their original 
    prompted. The default username is `admin`. Set `QB_USER` if yours differs or
    `QB_URL` for a different Web UI port.
 4. Open [Harbor Fetch](http://127.0.0.1:4173). Paste a magnet or direct torrent
-   URL, or choose a `.torrent` file. Click **Add torrent**. Open its file list
-   once the transfer starts and select a completed file to download it.
+   URL, or choose a `.torrent` file. Click **Add transfer**. When it finishes, open **Files** and select a file to
+   download it.
 
 Both processes run on the same host and read the same disk. An attached drive
 works too. For example, run
 `DOWNLOAD_ROOT="/Volumes/Media/Harbor" ./start.sh`. The available capacity is
-the free space on that disk. Keep qBittorrent's automatic torrent management
-disabled for transfers submitted by Harbor if it moves files out of that directory.
+the free space on that disk. Harbor submissions use this directory and start automatically.
 
 ## Access from Ethernet, Wi-Fi or a hotspot
 
@@ -63,3 +62,10 @@ configuration if you no longer want remote access.
 Harbor is a single-operator app. HTTP(S) torrent URLs are fetched from the
 qBittorrent host, so give account access only to trusted operators. Keep the
 downloads directory dedicated to Harbor and writable only by its operator.
+
+## Live check
+
+With Harbor running at its local default URL, run `python3 tests/live.py`. It
+adds small synthetic test transfers and verifies the upload, URL, progress, and
+file download paths. It also verifies magnet submission. The test transfers
+appear in qBittorrent with names prefixed by `harbor-check-`.
