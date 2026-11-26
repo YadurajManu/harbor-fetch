@@ -120,7 +120,7 @@ function inside(parent, child) {
   return path && !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep);
 }
 
-async function download(url, hash, res) {
+async function download(req, url, hash, res) {
   const fileIndex = url.searchParams.get('index') ?? '';
   if (!/^\d+$/.test(fileIndex)) throw new RequestError(400, 'Invalid file index.');
   const [torrents, files] = await Promise.all([qbJSON('info?hashes=' + hash), qbJSON('files?hash=' + hash)]);
@@ -146,13 +146,31 @@ async function download(url, hash, res) {
       if (!stats.isFile() || stats.size !== file.size) continue;
       const name = encodeURIComponent(basename(file.name)).replace(/['()*]/g, char =>
         '%' + char.charCodeAt(0).toString(16).toUpperCase());
-      res.writeHead(200, {
+      const headers = {
         'Content-Type': 'application/octet-stream',
         'Content-Length': stats.size,
         'Content-Disposition': "attachment; filename*=UTF-8''" + name,
-      });
+        'Accept-Ranges': 'bytes',
+      };
+      let start = 0;
+      let end = stats.size - 1;
+      const range = req.headers.range;
+      if (range) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+        if (match && (match[1] || match[2])) {
+          start = match[1] ? Number(match[1]) : Math.max(0, stats.size - Number(match[2]));
+          if (match[1] && match[2]) end = Math.min(end, Number(match[2]));
+        }
+        if (!match || !(match[1] || match[2]) || start > end) {
+          res.setHeader('Content-Range', 'bytes */' + stats.size);
+          throw new RequestError(416, 'Requested byte range unavailable.');
+        }
+        headers['Content-Range'] = `bytes ${start}-${end}/${stats.size}`;
+        headers['Content-Length'] = end - start + 1;
+      }
+      res.writeHead(range ? 206 : 200, headers);
       if (!stats.size) return res.end();
-      return await pipeline(createReadStream(actual, { fd: handle.fd, autoClose: false }), res);
+      return await pipeline(createReadStream(actual, { fd: handle.fd, autoClose: false, start, end }), res);
     } finally {
       await handle.close();
     }
@@ -204,7 +222,7 @@ http.createServer(async (req, res) => {
     if (['/api/files', '/download'].includes(url.pathname)) {
       const hash = url.searchParams.get('hash') ?? '';
       if (!/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(hash)) throw new RequestError(400, 'Invalid torrent hash.');
-      if (url.pathname === '/download') return await download(url, hash, res);
+      if (url.pathname === '/download') return await download(req, url, hash, res);
       const [matches, files] = await Promise.all([qbJSON('info?hashes=' + hash), qbJSON('files?hash=' + hash)]);
       const path = matches[0]?.save_path;
       if (!path || (resolve(path) !== root && !inside(root, resolve(path)))) throw new RequestError(404, 'Torrent not found.');

@@ -20,8 +20,8 @@ def bencode(value):
     return b"d" + b"".join(bencode(k) + bencode(v) for k, v in sorted(value.items())) + b"e"
 
 
-def send(path, body=None, kind=None):
-    request = urllib.request.Request(BASE + path, body)
+def send(path, body=None, kind=None, headers=None):
+    request = urllib.request.Request(BASE + path, body, headers or {})
     if kind:
         request.add_header("Content-Type", kind)
     with urllib.request.urlopen(request, timeout=15) as response:
@@ -94,7 +94,9 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), WebSeed) as server:
         if case != "magnet":
             files = json.loads(send("/api/files?hash=" + hash_id))["files"]
             assert len(files) == 1 and files[0]["progress"] == 1
-            assert send(f"/download?hash={hash_id}&index={files[0]['index']}") == content
+            path = f"/download?hash={hash_id}&index={files[0]['index']}"
+            assert send(path) == content
+            assert send(path, headers={"Range": "bytes=4-8"}) == content[4:9]
         print(f"{case}: passed ({hash_id})", flush=True)
 
 try:
