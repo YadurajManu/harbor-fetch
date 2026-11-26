@@ -1,0 +1,17 @@
+name: Swarm CLI
+on: [push, pull_request]
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - run: npm install --global .
+      - run: swarm --help

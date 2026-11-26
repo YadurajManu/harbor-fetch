@@ -9,7 +9,7 @@ export default function Home() {
       <p className="eyebrow"><i/> Self-hosted transfer console</p>
       <h1>Your swarm.<br/><em>Your storage.</em></h1>
       <p className="lede">Fetch torrents from your browser and keep the files on a drive you control.</p>
-      <div className="hero-actions"><Link className="button primary" href="/signup">Create account <span>↗</span></Link><a className="text-link" href="#workflow">Explore the flow <span>↓</span></a></div>
+      <div className="hero-actions"><Link className="button primary" href="/install">Install CLI <span>↗</span></Link><a className="text-link" href="#workflow">Explore the flow <span>↓</span></a></div>
     </div><Field/></section>
     <div className="signal-strip"><div className="wrap signals"><span><b>↳</b> Magnet links</span><span><b>⇧</b> Torrent uploads</span><span><b>↻</b> Live progress</span><span><b>⇩</b> Resumable downloads</span></div></div>
     <section className="wrap section flow" id="workflow"><div className="section-intro"><p className="eyebrow"><i/> Workflow</p><h2>From link<br/>to <em>local file.</em></h2><p>Swarm connects your browser to qBittorrent on your own machine.</p><Demo/></div>

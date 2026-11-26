@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+import {input,password,select,confirm} from '@inquirer/prompts';
+import {mkdir,readFile,writeFile,rename,stat} from 'node:fs/promises';
+import {homedir} from 'node:os';
+import {join,extname} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import {setTimeout as sleep} from 'node:timers/promises';
+import {clean,row} from './display.js';
+
+const dir = process.env.SWARM_CONFIG_DIR || join(process.env.LOCALAPPDATA || homedir(),'.swarm');
+const file = join(dir,'config.json');
+let config = {};
+try { config = JSON.parse(await readFile(file,'utf8')); }
+catch(e) { if (e.code !== 'ENOENT') throw Error('Cannot read '+file); }
+async function save() {
+  await mkdir(dir,{recursive:true,mode:0o700});
+  const tmp = file+'.'+randomUUID();
+  await writeFile(tmp,JSON.stringify(config),{mode:0o600});
+  await rename(tmp,file);
+}
+function endpoint(value) {
+  const u = new URL(value);
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(u.hostname))) throw Error('Use HTTPS for remote servers, or HTTP on localhost.');
+  if (u.username || u.password || u.search || u.hash || u.pathname !== '/') throw Error('Enter the server origin without a path or credentials.');
+  return u.origin;
+}
+async function request(url,options={}) {
+  try { return await fetch(url,{...options,redirect:'error',signal:AbortSignal.timeout(15000)}); }
+  catch {throw Error('Cannot reach '+new URL(url).origin+'. Check that the service is running and its Web UI is enabled.');}
+}
+function cookie(response) {return response.headers.getSetCookie()[0]?.split(';')[0];}
+function interactive() {if(!process.stdin.isTTY) throw Error('This command needs an interactive terminal. Run swarm --help for scripted options.');}
+async function account(action) {
+  const site = endpoint(process.env.SWARM_SITE || config.site || 'http://127.0.0.1:4280');
+  const headers = {'Content-Type':'application/json'};
+  if(config.site === site && config.session) headers.Cookie = config.session;
+  let body = {};
+  if (['signup','login'].includes(action)) {
+    interactive();
+    body.email = await input({message:'Swarm account email'});
+    body.password = await password({message:action==='signup'?'Choose a password (12+ characters)':'Account password',mask:'*'});
+  }
+  const r = await request(site+'/api/cli/'+action,{method:action==='me'?'GET':'POST',headers,body:action==='me'?undefined:JSON.stringify(body)});
+  const data = await r.json().catch(()=>({error:'This server does not provide the Swarm CLI account API.'}));
+  if(!r.ok) throw Error(data.error || 'Session expired. Run swarm login.');
+  if(action==='me') return console.log(clean(data.email));
+  if(action!=='logout' && !cookie(r)) throw Error('The account server returned no session.');
+  config.site=site;
+  config.session=action==='logout'?undefined:cookie(r);
+  await save();
+  console.log(action==='logout'?'Signed out.':'Signed in as '+clean(data.email));
+}
+async function setup() {
+  const origin=endpoint(process.env.SWARM_QB_URL || (process.stdin.isTTY ? await input({message:'qBittorrent Web UI address',default:config.qb || 'http://127.0.0.1:8080'}) : config.qb || 'http://127.0.0.1:8080'));
+  if(!process.env.QB_PASSWORD) interactive();
+  const username=process.env.QB_USER || (process.stdin.isTTY ? await input({message:'qBittorrent username',default:'admin'}) : 'admin');
+  const secret=process.env.QB_PASSWORD || await password({message:'qBittorrent Web UI password',mask:'*'});
+  const r=await request(origin+'/api/v2/auth/login',{method:'POST',headers:{Referer:origin},body:new URLSearchParams({username,password:secret})});
+  if(!r.ok || !cookie(r)) throw Error('qBittorrent sign-in failed. Check the Web UI username and password.');
+  config.qb=origin; config.qbSession=cookie(r); await save();
+  console.log('Transfer engine connected.');
+}
+async function qb(path,body) {
+  if(!config.qbSession || !config.qb) throw Error('Run swarm setup to connect your transfer engine.');
+  const r=await request(endpoint(config.qb)+'/api/v2/torrents/'+path,{method:body?'POST':'GET',headers:{Cookie:config.qbSession,Referer:config.qb},body});
+  if(!r.ok) throw Error(r.status===403 || r.status===401?'Engine session expired. Run swarm setup.':'Engine returned HTTP '+r.status);
+  return r;
+}
+async function add(source) {
+  if(!source) {interactive();source=await input({message:'Magnet, torrent URL or .torrent file path'});}
+  const form=new FormData();
+  if (/^(magnet:|https?:\/\/)/i.test(source)) {
+    const u=new URL(source);
+    if(/[\r\n]/.test(source) || u.username || u.password || (u.protocol==='magnet:' && !u.searchParams.getAll('xt').some(x=>/^urn:(btih|btmh):/i.test(x)))) throw Error('Invalid torrent link.');
+    form.set('urls',source);
+  } else {
+    if(extname(source).toLowerCase()!=='.torrent' || (await stat(source)).size>16*1024*1024) throw Error('Choose a .torrent file up to 16 MiB.');
+    form.set('torrents',new Blob([await readFile(source)]),'transfer.torrent');
+  }
+  form.set('stopped','false');
+  if(/fails/i.test(await (await qb('add',form)).text())) throw Error('The engine rejected this source.');
+  console.log('Submitted. Downloads are saved by your qBittorrent host.');
+}
+async function list() {return (await qb('info')).json();}
+const banner = process.stdout.isTTY && !process.env.NO_COLOR ? '\x1b[1;92mSWARM\x1b[0m' : 'SWARM';
+async function transfers(watch) {
+  let frame=0;
+  const live=watch && process.stdout.isTTY;
+  try {
+    if(live) process.stdout.write('\x1b[?1049h\x1b[?25l');
+    do {
+      const rows=await list();
+      if(live) process.stdout.write('\x1b[H\x1b[J');
+      console.log(banner+'   /   Transfers\n\n'+(rows.map(t=>row(t,frame)).join('\n\n') || 'Queue empty. Use swarm add.')+(live?'\n\nCtrl+C to leave. Downloads continue.':''));
+      if(live) {frame++;await sleep(1000);}
+    } while(live);
+  } finally {if(live) restore();}
+}
+function restore(){process.stdout.write('\x1b[?25h\x1b[?1049l');}
+async function install() {
+  if(process.platform!=='win32') throw Error('Automatic engine installation uses Windows winget. Install qBittorrent on this host, then run swarm setup.');
+  interactive();
+  if(!await confirm({message:'Install qBittorrent using Windows Package Manager?'})) return;
+  const result=spawnSync('winget.exe',['install','--exact','--id','qBittorrent.qBittorrent'],{stdio:'inherit'});
+  if(result.error || result.status!==0) throw Error('winget did not finish successfully. Check Windows App Installer or install qBittorrent from qbittorrent.org.');
+  console.log('Open qBittorrent → Tools → Options → Web UI. Enable the Web UI, set its password, then run swarm setup.');
+}
+async function run(cmd,args) {
+  if(cmd==='setup') return setup();
+  if(cmd==='install-engine') return install();
+  if(['signup','login','logout','whoami'].includes(cmd)) return account(cmd==='whoami'?'me':cmd);
+  if(cmd==='add') {await add(args[0]);return transfers(true);}
+  if(cmd==='watch'||cmd==='list') return transfers(cmd==='watch');
+  if(cmd==='--version'||cmd==='-v') return console.log('0.1.0');
+  if(cmd==='--help'||cmd==='-h') return console.log(banner+'   /   Torrent console\n\nswarm                     Interactive menu\nswarm install-engine      Install qBittorrent on Windows\nswarm setup               Connect the transfer engine\nswarm signup | login | logout | whoami\nswarm add <source>        Add torrent file, HTTP(S) URL or magnet and watch\nswarm watch | list        Live view or single snapshot');
+  if(cmd) throw Error('Unknown command. Run swarm --help.');
+  interactive();
+  while(true) {
+    const choices=[['View transfers','list'],['Watch live','watch'],['Add a transfer','add'],['Connect transfer engine','setup'],['Install Windows engine','install-engine'],['Create account','signup'],['Log in','login'],['Account status','whoami'],['Log out','logout'],['Exit','exit']];
+    const choice=await select({message:banner+'   /   Choose an action',choices:choices.map(([name,value])=>({name,value}))});
+    if(choice==='exit') return;
+    try {await run(choice,[]);} catch(e){if(e.name==='ExitPromptError') throw e;console.error(clean(e.message));}
+  }
+}
+process.once('SIGINT',()=>{if(process.stdout.isTTY)restore();process.exit(0);});
+try {await run(process.argv[2],process.argv.slice(3));}
+catch(e){if(e.name!=='ExitPromptError'){console.error('Swarm: '+clean(e.message));process.exitCode=1;}}

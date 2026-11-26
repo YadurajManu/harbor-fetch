@@ -1,0 +1,26 @@
+{
+  "name": "@swarm-fetch/cli",
+  "version": "0.1.0",
+  "description": "Swarm terminal torrent manager for qBittorrent",
+  "type": "module",
+  "bin": {
+    "swarm": "./bin/swarm.js"
+  },
+  "files": [
+    "bin",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test",
+    "bundle": "npm pack --pack-destination ../web/public/releases"
+  },
+  "dependencies": {
+    "@inquirer/prompts": "^7.10.1"
+  }
+}
