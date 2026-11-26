@@ -46,6 +46,13 @@ See the [Tailscale Serve guide](https://tailscale.com/kb/1242/tailscale-serve).
 Run `tailscale serve reset` on a dedicated Harbor host to clear its Serve
 configuration if you no longer want remote access.
 
+## Troubleshooting stalled transfers
+
+If a magnet stays on fetching metadata, check the qBittorrent execution log.
+On the tested Mac, listening on TCP port 443 failed with permission denied.
+Setting the peer listening port to 51413 and reannouncing restored transfers.
+The peer port is separate from both the Web UI port and HTTPS tracker ports.
+
 ## Configuration
 
 | Variable | Default |
