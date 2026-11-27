@@ -11,6 +11,11 @@ under Tools → Options → Web UI. Choose a password. Run `swarm setup` and
 enter that Web UI address and credentials. The default is http://127.0.0.1:8080.
 For an existing qBittorrent 5 installation, start at setup.
 
+On macOS, `swarm setup` opens qBittorrent when the local HTTP Web UI is
+unreachable and waits for it to respond. If the Web UI is disabled, enable
+it in qBittorrent's settings once. Setup reuses a valid saved session for
+the same address and prompts for credentials when a new session is needed.
+
     swarm add "C:\Downloads\sample.torrent"
     swarm add "https://example.org/sample.torrent"
     swarm watch

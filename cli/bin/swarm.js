@@ -4,12 +4,16 @@ import {mkdir,readFile,writeFile,rename,stat,statfs} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join,extname} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {spawnSync} from 'node:child_process';
+import {execFile,spawnSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {promisify} from 'node:util';
 import {clean,row,color,mark,bytes} from './display.js';
 
 const dir = process.env.SWARM_CONFIG_DIR || join(process.env.LOCALAPPDATA || homedir(),'.swarm');
 const file = join(dir,'config.json');
+const defaultEngine = 'http://127.0.0.1:8080';
+const localEngine = value => ['localhost','127.0.0.1','[::1]'].includes(new URL(value).hostname);
+const runFile = promisify(execFile);
 let config = {};
 try { config = JSON.parse(await readFile(file,'utf8')); }
 catch(e) { if (e.code !== 'ENOENT') throw Error('Cannot read '+file); }
@@ -31,6 +35,36 @@ async function request(url,options={}) {
 }
 function cookie(response) {return response.headers.getSetCookie()[0]?.split(';')[0];}
 function interactive() {if(!process.stdin.isTTY) throw Error('This command needs an interactive terminal. Run swarm --help for scripted options.');}
+async function engineVersion(origin, session) {
+  const headers = {Referer: origin};
+  if (session) headers.Cookie = session;
+  const response = await fetch(origin + '/api/v2/app/version', {
+    headers,
+    redirect: 'manual',
+    signal: AbortSignal.timeout(1000),
+  });
+  if (response.ok) return (await response.text()).trim();
+  await response.body?.cancel();
+  return '';
+}
+async function startLocalEngine(origin) {
+  const reachable = () => engineVersion(origin).then(() => true, () => false);
+  if (await reachable()) return;
+
+  console.log('Opening qBittorrent and waiting for its Web UI…');
+  try {
+    await runFile('/usr/bin/open', ['-g', '-a', 'qBittorrent'], {timeout: 5000});
+  } catch {
+    throw Error('macOS could not open qBittorrent. Check that the app is installed and can be opened from Applications.');
+  }
+
+  const deadline = performance.now() + 10000;
+  while (performance.now() < deadline) {
+    if (await reachable()) return;
+    await sleep(300);
+  }
+  throw Error(`qBittorrent was opened, but ${origin} did not respond. In qBittorrent Settings → Web UI, enable the Web UI and verify its address, port, and HTTP/HTTPS setting.`);
+}
 async function account(action) {
   const site=endpoint(process.env.SWARM_SITE||config.site||'http://127.0.0.1:4280');
   const firebaseKey=process.env.SWARM_FIREBASE_API_KEY||config.firebaseKey||(await (async()=>{const r=await request(site+'/api/cli/config');if(!r.ok)throw Error('Could not load Firebase project settings.');return (await r.json()).apiKey})());
@@ -62,8 +96,25 @@ async function account(action) {
   console.log(clean(profile.users?.[0]?.email||'Signed in'));
 }
 async function setup() {
-  const origin=endpoint(process.env.SWARM_QB_URL || (process.stdin.isTTY ? await input({message:'qBittorrent Web UI address',default:config.qb || 'http://127.0.0.1:8080'}) : config.qb || 'http://127.0.0.1:8080'));
-  if(!process.env.QB_PASSWORD) interactive();
+  const savedOrigin = config.qb || defaultEngine;
+  const origin = endpoint(process.env.SWARM_QB_URL || (process.stdin.isTTY
+    ? await input({message:'qBittorrent Web UI address', default:savedOrigin})
+    : savedOrigin));
+  if (process.platform === 'darwin' && localEngine(origin) && origin.startsWith('http:')) {
+    await startLocalEngine(origin);
+  }
+
+  if (origin === config.qb && config.qbSession && !process.env.QB_USER && !process.env.QB_PASSWORD) {
+    const version = await engineVersion(origin, config.qbSession).catch(() => '');
+    if (/^v\d+\.\d+\.\d+/.test(version)) {
+      console.log('Transfer engine connected using your saved session.');
+      return;
+    }
+  }
+
+  if (!process.env.QB_PASSWORD && !process.stdin.isTTY) {
+    throw Error('Run swarm setup in a terminal to enter the qBittorrent Web UI password. For scripts, set QB_PASSWORD.');
+  }
   const username=process.env.QB_USER || (process.stdin.isTTY ? await input({message:'qBittorrent username',default:'admin'}) : 'admin');
   const secret=process.env.QB_PASSWORD || await password({message:'qBittorrent Web UI password',mask:'*'});
   const r=await request(origin+'/api/v2/auth/login',{method:'POST',headers:{Referer:origin},body:new URLSearchParams({username,password:secret})});
@@ -94,7 +145,6 @@ async function add(source) {
 }
 async function list() {return (await qb('info')).json();}
 const banner = `${color.accent(mark[0])}  ${color.bold('SWARM')}`;
-const localEngine = value => ['localhost','127.0.0.1','[::1]'].includes(new URL(value).hostname);
 async function checkEngine() {
   if (!process.stdout.isTTY) return list();
   const frames = process.env.SWARM_ASCII ? ['|', '/', '-', '\\'] : ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
@@ -190,7 +240,7 @@ async function run(cmd,args) {
         {name:'Back to home',value:'back'},
       ],
       setup:[
-        {name:config.qb?'Reconnect transfer engine':'Connect transfer engine',value:'setup',description:'Link Swarm to the qBittorrent Web UI'},
+        {name:config.qb?'Reconnect transfer engine':'Connect transfer engine',value:'setup',description:process.platform==='darwin'?'Open qBittorrent if needed and connect to its Web UI':'Link Swarm to the qBittorrent Web UI'},
         ...(process.platform==='win32'?[{name:'Install Windows engine',value:'install-engine',description:'Install qBittorrent with winget'}]:[]),
         {name:'Back to home',value:'back'},
       ],
