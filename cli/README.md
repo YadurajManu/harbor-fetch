@@ -1,13 +1,10 @@
 # Swarm CLI
 
-Install Node.js 22.13 or later, Git, and the GitHub CLI. With access to the
-private repository, run these commands in macOS Terminal or Windows PowerShell:
+Install Node.js 22.13 or later. Run these commands in macOS Terminal or
+Windows PowerShell:
 
 ```sh
-gh auth login
-gh repo clone YadurajManu/harbor-fetch
-cd harbor-fetch
-npm install --global ./web/public/releases/swarm-fetch-cli-0.2.0.tgz
+npm install --global https://raw.githubusercontent.com/YadurajManu/harbor-fetch/main/web/public/releases/swarm-fetch-cli-0.2.0.tgz
 swarm --version
 swarm setup
 swarm
