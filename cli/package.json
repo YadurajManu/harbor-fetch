@@ -1,6 +1,6 @@
 {
   "name": "@swarm-fetch/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Swarm terminal torrent manager for qBittorrent",
   "type": "module",
   "bin": {

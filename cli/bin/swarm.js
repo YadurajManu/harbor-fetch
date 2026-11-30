@@ -4,10 +4,18 @@ import {mkdir,readFile,writeFile,rename,stat,statfs} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join,extname} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {execFile,spawnSync} from 'node:child_process';
+import {execFile,spawn,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {promisify} from 'node:util';
-import {clean,row,color,mark,bytes} from './display.js';
+import {ascii,banner,bytes,clean,color,row,screenTerminal,spinner,tick} from './display.js';
+import {watchTransfers} from './watch.js';
+import pkg from '../package.json' with {type:'json'};
+
+const args = process.argv.slice(2);
+const noAnimation = args.includes('--no-animation') || process.env.SWARM_NO_ANIMATION === '1';
+const [command, ...commandArgs] = args.filter(arg => arg !== '--no-animation');
+const liveTerminal = screenTerminal && Boolean(process.stdin.isTTY);
 
 const dir = process.env.SWARM_CONFIG_DIR || join(process.env.LOCALAPPDATA || homedir(),'.swarm');
 const file = join(dir,'config.json');
@@ -29,41 +37,89 @@ function endpoint(value) {
   if (u.username || u.password || u.search || u.hash || u.pathname !== '/') throw Error('Enter the server origin without a path or credentials.');
   return u.origin;
 }
-async function request(url,options={}) {
-  try { return await fetch(url,{...options,redirect:'error',signal:AbortSignal.timeout(15000)}); }
-  catch {throw Error('Cannot reach '+new URL(url).origin+'. Check that the service is running and its Web UI is enabled.');}
+class EngineError extends Error {
+  constructor(message, reason, options) {
+    super(message, options);
+    this.reason = reason;
+  }
+}
+async function request(url, {signal, timeout = 15000, ...options} = {}) {
+  const deadline = AbortSignal.timeout(timeout);
+  try {
+    return await fetch(url, {
+      redirect: 'error', ...options,
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+  } catch (cause) {
+    throw new EngineError('Cannot reach '+new URL(url).origin+'. Check that the service is running and its Web UI is enabled.', 'unreachable', {cause});
+  }
 }
 function cookie(response) {return response.headers.getSetCookie()[0]?.split(';')[0];}
 function interactive() {if(!process.stdin.isTTY) throw Error('This command needs an interactive terminal. Run swarm --help for scripted options.');}
+async function step(message, action) {
+  if (!screenTerminal || noAnimation) {
+    console.log(message + '...');
+    return action();
+  }
+  let frame = 0;
+  const draw = () => process.stdout.write('\r\x1b[2K' + spinner(frame++) + ' ' + message);
+  draw();
+  const timer = setInterval(draw, 90);
+  try {
+    const value = await action();
+    process.stdout.write('\r\x1b[2K' + color.good(tick) + ' ' + message + '\n');
+    return value;
+  } catch (error) {
+    process.stdout.write('\r\x1b[2K');
+    throw error;
+  } finally {
+    clearInterval(timer);
+  }
+}
 async function engineVersion(origin, session) {
   const headers = {Referer: origin};
   if (session) headers.Cookie = session;
-  const response = await fetch(origin + '/api/v2/app/version', {
-    headers,
-    redirect: 'manual',
-    signal: AbortSignal.timeout(1000),
-  });
-  if (response.ok) return (await response.text()).trim();
-  await response.body?.cancel();
-  return '';
+  const response = await request(origin + '/api/v2/app/version', {headers, redirect:'manual', timeout: 3000});
+  if (response.status === 401 || response.status === 403) {
+    await response.body?.cancel();
+    return null;
+  }
+  if (response.ok && /^v\d+\.\d+\.\d+/.test((await response.text()).trim())) return true;
+  if (!response.bodyUsed) await response.body?.cancel();
+  throw new EngineError('The address responded without a valid qBittorrent version. Check the Web UI address.', 'response');
+}
+const canStartLocal = origin => ['darwin','win32'].includes(process.platform) && localEngine(origin) && origin.startsWith('http:');
+async function openWindowsEngine() {
+  const roots = [process.env.ProgramW6432, process.env.ProgramFiles, process.env['ProgramFiles(x86)']];
+  if (process.env.LOCALAPPDATA) roots.push(join(process.env.LOCALAPPDATA, 'Programs'));
+  for (const root of new Set(roots.filter(Boolean))) {
+    const exe = join(root, 'qBittorrent', 'qbittorrent.exe');
+    if (!(await stat(exe).catch(() => null))?.isFile()) continue;
+    const child = spawn(exe, [], {detached:true, stdio:'ignore'});
+    await once(child, 'spawn');
+    child.unref();
+    return;
+  }
+  throw Error('qBittorrent was not found in the standard Windows install folders. Open it manually or run swarm install-engine.');
 }
 async function startLocalEngine(origin) {
-  const reachable = () => engineVersion(origin).then(() => true, () => false);
-  if (await reachable()) return;
-
-  console.log('Opening qBittorrent and waiting for its Web UI…');
-  try {
-    await runFile('/usr/bin/open', ['-g', '-a', 'qBittorrent'], {timeout: 5000});
-  } catch {
-    throw Error('macOS could not open qBittorrent. Check that the app is installed and can be opened from Applications.');
-  }
-
-  const deadline = performance.now() + 10000;
-  while (performance.now() < deadline) {
-    if (await reachable()) return;
-    await sleep(300);
-  }
-  throw Error(`qBittorrent was opened, but ${origin} did not respond. In qBittorrent Settings → Web UI, enable the Web UI and verify its address, port, and HTTP/HTTPS setting.`);
+  await step('Opening qBittorrent', async () => {
+    if (process.platform === 'win32') return openWindowsEngine();
+    try {
+      await runFile('/usr/bin/open', ['-g', '-a', 'qBittorrent'], {timeout: 5000});
+    } catch {
+      throw Error('macOS could not open qBittorrent. Check that the app is installed and can be opened from Applications.');
+    }
+  });
+  await step('Waiting for the Web UI', async () => {
+    const deadline = performance.now() + 10000;
+    while (performance.now() < deadline) {
+      try { return await engineVersion(origin); }
+      catch (error) { if (error.reason !== 'unreachable') throw error; }
+      await sleep(300);
+    }
+    throw Error(`qBittorrent was opened, but ${origin} did not respond. In qBittorrent Settings → Web UI, enable the Web UI and verify its address and port.`);
+  });
 }
 async function account(action) {
   const site=endpoint(process.env.SWARM_SITE||config.site||'http://127.0.0.1:4280');
@@ -95,21 +151,24 @@ async function account(action) {
   if(!user.ok)throw Error('Could not verify Firebase account.');
   console.log(clean(profile.users?.[0]?.email||'Signed in'));
 }
-async function setup() {
+async function setup({useSavedAddress = false} = {}) {
   const savedOrigin = config.qb || defaultEngine;
-  const origin = endpoint(process.env.SWARM_QB_URL || (process.stdin.isTTY
-    ? await input({message:'qBittorrent Web UI address', default:savedOrigin})
-    : savedOrigin));
-  if (process.platform === 'darwin' && localEngine(origin) && origin.startsWith('http:')) {
+  const origin = endpoint((useSavedAddress ? savedOrigin : process.env.SWARM_QB_URL) ||
+    (process.stdin.isTTY ? await input({message:'qBittorrent Web UI address', default:savedOrigin}) : savedOrigin));
+  try {
+    await step('Checking the Web UI at ' + origin, () => engineVersion(origin));
+  } catch (error) {
+    if (error.reason !== 'unreachable' || !canStartLocal(origin)) throw error;
     await startLocalEngine(origin);
   }
 
   if (origin === config.qb && config.qbSession && !process.env.QB_USER && !process.env.QB_PASSWORD) {
-    const version = await engineVersion(origin, config.qbSession).catch(() => '');
-    if (/^v\d+\.\d+\.\d+/.test(version)) {
+    const valid = await step('Checking your saved session', () => engineVersion(origin, config.qbSession));
+    if (valid) {
       console.log('Transfer engine connected using your saved session.');
       return;
     }
+    console.log('The saved qBittorrent session expired. Sign in again.');
   }
 
   if (!process.env.QB_PASSWORD && !process.stdin.isTTY) {
@@ -117,17 +176,52 @@ async function setup() {
   }
   const username=process.env.QB_USER || (process.stdin.isTTY ? await input({message:'qBittorrent username',default:'admin'}) : 'admin');
   const secret=process.env.QB_PASSWORD || await password({message:'qBittorrent Web UI password',mask:'*'});
-  const r=await request(origin+'/api/v2/auth/login',{method:'POST',headers:{Referer:origin},body:new URLSearchParams({username,password:secret})});
-  if(!r.ok || !cookie(r)) throw Error('qBittorrent sign-in failed. Check the Web UI username and password.');
-  config.qb=origin; config.qbSession=cookie(r); await save();
+  const session = await step('Signing in to qBittorrent', async () => {
+    const response = await request(origin+'/api/v2/auth/login', {
+      method:'POST', headers:{Referer:origin}, body:new URLSearchParams({username,password:secret}),
+    });
+    const session = cookie(response);
+    await response.body?.cancel();
+    if (!response.ok || !session) throw Error('qBittorrent sign-in failed. Check the Web UI username and password.');
+    return session;
+  });
+  config.qb = origin;
+  config.qbSession = session;
+  await save();
   console.log('Transfer engine connected.');
 }
-async function qb(path,body) {
-  if(!config.qbSession || !config.qb) throw Error('Run swarm setup to connect your transfer engine.');
-  const r=await request(endpoint(config.qb)+'/api/v2/torrents/'+path,{method:body?'POST':'GET',headers:{Cookie:config.qbSession,Referer:config.qb},body});
-  if(!r.ok) throw Error(r.status===403 || r.status===401?'Engine session expired. Run swarm setup.':'Engine returned HTTP '+r.status);
-  return r;
+
+async function qb(path, {body, signal, timeout = body ? 15000 : 4000} = {}) {
+  if (!config.qbSession || !config.qb) {
+    throw new EngineError('Run swarm setup to connect your transfer engine.', 'setup');
+  }
+  const origin = endpoint(config.qb);
+  const response = await request(origin + '/api/v2/torrents/' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: {Cookie: config.qbSession, Referer: origin},
+    body, signal, timeout,
+  });
+  if (response.ok) return response;
+  await response.body?.cancel();
+  if ([401, 403].includes(response.status)) {
+    throw new EngineError('Engine session expired. Sign in again with swarm setup.', 'auth');
+  }
+  if (path === 'add' && [409, 415].includes(response.status)) {
+    throw Error('The engine could not add this source. It may already be in the queue or be an invalid torrent.');
+  }
+  throw new EngineError('Engine returned HTTP ' + response.status, 'response');
 }
+async function torrentRows(path, signal) {
+  const response = await qb(path, {signal});
+  const rows = await response.json().catch(() => null);
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object')) {
+    throw new EngineError('The engine returned an unexpected transfer response. Check the Web UI address.', 'response');
+  }
+  return rows;
+}
+const list = signal => torrentRows('info', signal);
+const trackers = (hash, signal) => torrentRows('trackers?' + new URLSearchParams({hash}), signal);
+
 async function add(source) {
   if(!source) {interactive();source=await input({message:'Magnet, torrent URL or .torrent file path'});}
   const form=new FormData();
@@ -137,68 +231,95 @@ async function add(source) {
     form.set('urls',source);
   } else {
     if(extname(source).toLowerCase()!=='.torrent' || (await stat(source)).size>16*1024*1024) throw Error('Choose a .torrent file up to 16 MiB.');
-    form.set('torrents',new Blob([await readFile(source)]),'transfer.torrent');
+    form.set('torrents',new Blob([await readFile(source)], {type:'application/x-bittorrent'}),'transfer.torrent');
   }
   form.set('stopped','false');
-  if(/fails/i.test(await (await qb('add',form)).text())) throw Error('The engine rejected this source.');
+  const tag = liveTerminal ? 'swarm-cli-' + randomUUID() : null;
+  if (tag) form.set('tags', tag);
+  const response = await qb('add', {body:form});
+  const body = await response.text();
+  if (/^Fails\.?$/i.test(body.trim())) throw Error('The engine rejected this source.');
   console.log('Submitted. Downloads are saved by your qBittorrent host.');
+  if (!tag) return null;
+
+  // New servers return IDs for immediate imports. The tag also covers older
+  // responses and delayed URL imports, without guessing from queue order.
+  let ids;
+  if (response.headers.get('content-type')?.includes('application/json')) {
+    try { ids = JSON.parse(body)?.added_torrent_ids; }
+    catch { /* The submission tag can still identify the transfer. */ }
+  }
+  return {
+    matches: transfer => (Array.isArray(ids) && ids.includes(transfer.hash)) ||
+      (transfer.tags || '').split(',').some(value => value.trim() === tag),
+    onFound: () => {
+      void qb('deleteTags', {body:new URLSearchParams({tags:tag}), timeout:3000})
+        .then(result => result.body?.cancel()).catch(() => {});
+    },
+  };
 }
-async function list() {return (await qb('info')).json();}
-const banner = `${color.accent(mark[0])}  ${color.bold('SWARM')}`;
-async function checkEngine() {
-  if (!process.stdout.isTTY) return list();
-  const frames = process.env.SWARM_ASCII ? ['|', '/', '-', '\\'] : ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
-  let frame = 0;
-  const timer = setInterval(() => {
-    process.stdout.write(`\r  Engine    ${color.accent(frames[frame++ % frames.length])} Checking qBittorrent…`);
-  }, 90);
-  try { return await list(); }
-  finally { clearInterval(timer); process.stdout.write('\r\x1b[2K'); }
-}
+
 async function home() {
+  const origin = endpoint(config.qb || defaultEngine);
   console.log(`\n${banner}  ${color.muted('TRANSFER CONSOLE')}`);
-  console.log(color.muted('────────────────────────────────────────────────────────'));
-  let rows = null;
-  let engineStatus = color.bad('● Offline');
-  if (config.qb && config.qbSession) {
-    try { rows = await checkEngine(); engineStatus = color.good('● Connected'); }
-    catch { engineStatus = color.warn('● Needs attention'); }
-  } else engineStatus = color.muted('○ Not connected');
-  const active = rows?.filter(t => Number(t.progress) < 1 && !/paused|stopped|error|missingFiles/i.test(t.state)).length ?? 0;
-  console.log(`  Engine    ${engineStatus}${config.qb ? color.muted('  ' + clean(new URL(config.qb).host)) : ''}`);
-  console.log(`  Account   ${config.refreshToken ? color.good('● Signed in') : color.muted('○ Signed out')}`);
-  console.log(`  Transfers ${rows ? `${active} active  ·  ${rows.length} total` : color.muted('Connect engine to see queue')}`);
+  const rule = (ascii ? '-' : '─').repeat(Math.min(56, process.stdout.columns || 56));
+  console.log(color.muted(rule));
+  let rows;
+  let status = 'Sign-in required';
+  let action = 'Sign in to qBittorrent';
+  try {
+    await step('Checking qBittorrent', async () => {
+      if (config.qb && config.qbSession) {
+        rows = await list();
+        status = 'Connected';
+        action = null;
+      } else {
+        await engineVersion(origin);
+      }
+    });
+  } catch (error) {
+    if (error.reason === 'auth') {
+      status = 'Session expired';
+      action = 'Sign in again';
+    } else if (error.reason === 'unreachable') {
+      status = 'Web UI unreachable';
+      action = canStartLocal(origin) ? 'Start qBittorrent' : 'Reconnect engine';
+    } else {
+      status = 'Unexpected Web UI response';
+      action = 'Check engine address';
+    }
+  }
+  const active = rows?.filter(t => Number(t.progress) < 1 && !/paused|stopped|error|missingFiles/i.test(t.state)).length;
+  console.log(`  Engine    ${rows ? color.good(status) : color.warn(status)}  ${color.muted(new URL(origin).host)}`);
+  console.log(`  Account   ${config.refreshToken ? color.good('Signed in') : color.muted('Signed out')}`);
+  console.log(`  Transfers ${rows ? `${active} active | ${rows.length} total` : color.muted('Queue unavailable')}`);
   let storage = 'Managed by qBittorrent';
-  if (rows && config.qb && localEngine(config.qb)) {
+  if (rows && localEngine(origin)) {
     try {
-      const origin = endpoint(config.qb);
-      const response = await request(origin + '/api/v2/app/preferences', { headers: { Cookie: config.qbSession, Referer: origin } });
+      const response = await request(origin + '/api/v2/app/preferences', {
+        headers: {Cookie: config.qbSession, Referer: origin}, timeout: 2500,
+      });
       if (response.ok) {
         const savePath = (await response.json()).save_path;
         if (savePath) {
           const disk = await statfs(savePath);
-          storage = `${bytes(disk.bavail * disk.bsize)} free  ·  ${clean(savePath)}`;
+          storage = `${bytes(disk.bavail * disk.bsize)} free | ${clean(savePath)}`;
         }
-      }
-    } catch { /* Path may be on another volume or unavailable to this CLI host. */ }
+      } else await response.body?.cancel();
+    } catch { /* The save path may be outside this CLI host. */ }
   }
   console.log(`  Storage   ${color.muted(storage)}`);
-  console.log(color.muted('────────────────────────────────────────────────────────') + '\n');
+  console.log(color.muted(rule) + '\n');
+  return {action, changeAddress: action === 'Check engine address'};
 }
-async function transfers(watch) {
-  let frame=0;
-  const live=watch && process.stdout.isTTY;
-  try {
-    if(live) process.stdout.write('\x1b[?1049h\x1b[?25l');
-    do {
-      const rows=await list();
-      if(live) process.stdout.write('\x1b[H\x1b[J');
-      console.log(`${banner}  ${color.muted('/')}  ${color.bold('TRANSFERS')}\n\n${(rows.map(t=>row(t,frame,live)).join('\n\n') || 'Queue empty. Use swarm add.')}${live?'\n\n'+color.muted('Ctrl+C to leave. Downloads continue.'):''}`);
-      if(live) {frame++;await sleep(1000);}
-    } while(live);
-  } finally {if(live) restore();}
+
+async function transfers(watch, submission) {
+  if (watch && liveTerminal) {
+    return watchTransfers({list, trackers, submission, animated: !noAnimation});
+  }
+  const rows = await list();
+  console.log(`${banner}  /  TRANSFERS\n\n${rows.map(transfer => row(transfer, {columns:process.stdout.columns || 80})).join('\n\n') || 'Queue empty. Use swarm add.'}`);
 }
-function restore(){process.stdout.write('\x1b[?25h\x1b[?1049l');}
 async function install() {
   if(process.platform!=='win32') throw Error('Automatic engine installation uses Windows winget. Install qBittorrent on this host, then run swarm setup.');
   interactive();
@@ -211,21 +332,38 @@ async function run(cmd,args) {
   if(cmd==='setup') return setup();
   if(cmd==='install-engine') return install();
   if(['signup','login','logout','whoami'].includes(cmd)) return account(cmd==='whoami'?'me':cmd);
-  if(cmd==='add') {await add(args[0]);return transfers(true);}
+  if(cmd==='add') return transfers(true, await add(args[0]));
   if(cmd==='watch'||cmd==='list') return transfers(cmd==='watch');
-  if(cmd==='--version'||cmd==='-v') return console.log('0.1.0');
-  if(cmd==='--help'||cmd==='-h') return console.log(banner+'   /   Torrent console\n\nswarm                     Interactive menu\nswarm install-engine      Install qBittorrent on Windows\nswarm setup               Connect the transfer engine\nswarm signup | login | logout | whoami\nswarm add <source>        Add torrent file, HTTP(S) URL or magnet and watch\nswarm watch | list        Live view or single snapshot');
+  if(cmd==='--version'||cmd==='-v') return console.log(pkg.version);
+  if(cmd==='--help'||cmd==='-h') return console.log(`${banner}  /  Transfer console
+
+swarm                     Interactive menu
+swarm install-engine      Install qBittorrent on Windows
+swarm setup               Connect the transfer engine
+swarm signup | login | logout | whoami
+swarm add <source>        Add a torrent file, URL, or magnet and watch it
+swarm watch | list        Live view or single snapshot
+--no-animation            Disable terminal animations`);
   if(cmd) throw Error('Unknown command. Run swarm --help.');
   interactive();
   while(true) {
-    await home();
+    const {action: recovery, changeAddress} = await home();
     const group = await select({message:'Choose a workspace',choices:[
+      ...(recovery ? [{name:recovery,value:'recover',description:'Connect the transfer engine'}] : []),
       {name:'Transfers',value:'transfers',description:'Add, review, or monitor downloads'},
       {name:'Account',value:'account',description:'Sign in and manage your Swarm account'},
       {name:'Setup',value:'setup',description:'Connect qBittorrent or install the Windows engine'},
       {name:'Exit',value:'exit',description:'Close Swarm; transfers continue in qBittorrent'},
     ]});
     if(group==='exit') return;
+    if(group==='recover') {
+      try { await setup({useSavedAddress: !changeAddress}); }
+      catch (error) {
+        if (error.name === 'ExitPromptError') throw error;
+        console.error(color.bad(clean(error.message)));
+      }
+      continue;
+    }
     const groups = {
       transfers:[
         {name:'View transfer queue',value:'list',description:'See progress, state, peers, and speed'},
@@ -240,7 +378,7 @@ async function run(cmd,args) {
         {name:'Back to home',value:'back'},
       ],
       setup:[
-        {name:config.qb?'Reconnect transfer engine':'Connect transfer engine',value:'setup',description:process.platform==='darwin'?'Open qBittorrent if needed and connect to its Web UI':'Link Swarm to the qBittorrent Web UI'},
+        {name:config.qb?'Change engine address or sign in':'Connect transfer engine',value:'setup',description:'Link Swarm to the qBittorrent Web UI'},
         ...(process.platform==='win32'?[{name:'Install Windows engine',value:'install-engine',description:'Install qBittorrent with winget'}]:[]),
         {name:'Back to home',value:'back'},
       ],
@@ -250,6 +388,5 @@ async function run(cmd,args) {
     try {await run(action,[]);} catch(e){if(e.name==='ExitPromptError') throw e;console.error(color.bad(clean(e.message)));}
   }
 }
-process.once('SIGINT',()=>{if(process.stdout.isTTY)restore();process.exit(0);});
-try {await run(process.argv[2],process.argv.slice(3));}
+try {await run(command, commandArgs);}
 catch(e){if(e.name!=='ExitPromptError'){console.error('Swarm: '+clean(e.message));process.exitCode=1;}}

@@ -1,7 +1,8 @@
-import { stripVTControlCharacters } from 'node:util';
+import {stripVTControlCharacters} from 'node:util';
 
-const useColor = Boolean(process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== 'dumb');
-const ascii = Boolean(process.env.SWARM_ASCII || process.env.TERM === 'dumb');
+export const screenTerminal = Boolean(process.stdout.isTTY && process.env.TERM !== 'dumb');
+const useColor = screenTerminal && !process.env.NO_COLOR;
+export const ascii = Boolean(process.env.SWARM_ASCII || !screenTerminal);
 const ansi = (code, value) => useColor ? `\x1b[${code}m${value}\x1b[0m` : value;
 
 export const color = {
@@ -13,11 +14,24 @@ export const color = {
   bold: value => ansi('1', value),
 };
 
-export const mark = ascii ? ['[S]', 'SWARM'] : ['▰ ▰', 'SWARM'];
+export const banner = `${color.accent(ascii ? '[S]' : '▰ ▰')}  ${color.bold('SWARM')}`;
+export const dot = ascii ? ' | ' : ' · ';
+export const tick = ascii ? 'OK' : '✓';
+export function spinner(frame) {
+  const frames = ascii ? ['|', '/', '-', '\\'] : [...'⠋⠙⠹⠸⠼⠴⠦⠧'];
+  return color.accent(frames[frame % frames.length]);
+}
 
 export function clean(value) {
-  return stripVTControlCharacters(String(value)).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
+  return stripVTControlCharacters(String(value ?? '')).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
 }
+
+export function shorten(value, width) {
+  const chars = [...clean(value)];
+  if (chars.length <= width) return chars.join('');
+  return chars.slice(0, Math.max(0, width - 3)).join('') + '...'.slice(0, width);
+}
+
 export function bytes(n) {
   if (!Number.isFinite(n) || n < 0) return '?';
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -25,45 +39,87 @@ export function bytes(n) {
   while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
   return n.toFixed(i ? 1 : 0) + ' ' + units[i];
 }
+
 export function eta(seconds) {
   if (!(seconds > 0 && seconds < 8640000)) return 'estimating';
   if (seconds < 60) return Math.ceil(seconds) + 's';
   if (seconds < 3600) return Math.ceil(seconds / 60) + 'm';
   return Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm';
 }
-export function progressBar(percent, width = 24, frame = 0, animated = false) {
-  const filled = Math.floor(Math.max(0, Math.min(1, percent)) * width);
-  const complete = ascii ? '#' : '━';
-  const empty = ascii ? '-' : '─';
-  let bar = complete.repeat(filled) + empty.repeat(width - filled);
-  if (animated && filled < width) {
-    const head = Math.min(width - 1, Math.max(0, filled + frame % Math.max(1, width - filled)));
-    bar = bar.slice(0, head) + (ascii ? '>' : '▰') + bar.slice(head + 1);
-  }
-  return color.accent(bar);
+
+export function progressBar(progress, width = 24) {
+  const filled = Math.floor(Math.max(0, Math.min(1, progress)) * width);
+  return color.accent((ascii ? '#' : '━').repeat(filled)) + color.muted((ascii ? '-' : '─').repeat(width - filled));
 }
-export function row(t, frame = 0, animated = false) {
-  const percent = Math.max(0, Math.min(1, Number(t.progress) || 0));
-  const busy = !/stopped|paused|error|missingFiles/i.test(t.state) && percent < 1;
-  const states = {
-    metaDL: 'Finding metadata', forcedMetaDL: 'Finding metadata',
-    stalledDL: 'Waiting for peers', downloading: 'Downloading', forcedDL: 'Downloading',
-    stalledUP: 'Seeding', uploading: 'Seeding', queuedDL: 'Queued', queuedUP: 'Queued to seed',
-    pausedDL: 'Paused', pausedUP: 'Paused', checkingDL: 'Checking files', checkingUP: 'Checking files',
-    error: 'Error', missingFiles: 'Files missing',
-  };
-  const label = percent === 1 ? 'Complete' : clean(states[t.state] || t.state || 'Unknown');
-  const stateLabel = /error|missing/i.test(label) ? color.bad(label) : percent === 1 ? color.good(label) : busy ? color.warn(label) : color.muted(label);
-  const symbol = busy && animated ? (ascii ? ['|', '/', '-', '\\'][frame % 4] : '⠋⠙⠹⠸⠼⠴⠦⠧'[frame % 8]) : percent === 1 ? (ascii ? 'OK' : '✓') : '·';
-  const peers = `${Number(t.num_seeds) || 0} seeds · ${Number(t.num_leechs) || 0} peers`;
-  const speed = `${bytes(Number(t.dlspeed) || 0)}/s`;
-  const total = t.total_size ? bytes(Number(t.total_size)) : 'size unknown';
-  const detail = [peers, speed, busy ? `ETA ${eta(Number(t.eta))}` : null].filter(Boolean).join('  ·  ');
-  const columns = Math.max(40, process.stdout.columns || 80);
-  const nameLimit = Math.max(14, columns - 22);
-  const name = clean(t.name);
-  const shortName = name.length > nameLimit ? name.slice(0, nameLimit - 1) + '…' : name;
-  const barWidth = Math.max(8, Math.min(24, columns - 45));
-  const compactDetail = columns < 70 ? `${speed}${busy ? '  ·  ETA ' + eta(Number(t.eta)) : ''}` : detail;
-  return `${busy && animated ? color.accent(symbol) : percent === 1 ? color.good(symbol) : color.muted(symbol)} ${color.bold(shortName)}  ${color.muted('[' + clean(t.hash).slice(0, 8) + ']')}\n  ${progressBar(percent, barWidth, frame, busy && animated)}  ${(percent * 100).toFixed(1)}%  ${stateLabel}\n  ${bytes(Number(t.completed) || 0)} / ${total}  ·  ${compactDetail}${percent === 1 ? '\n  ' + color.muted(clean(t.content_path || t.save_path || '')) : ''}`;
+
+const states = {
+  metaDL: 'Finding metadata', forcedMetaDL: 'Finding metadata',
+  stalledDL: 'Waiting for peers', downloading: 'Downloading', forcedDL: 'Downloading',
+  stalledUP: 'Seeding', uploading: 'Seeding', forcedUP: 'Seeding',
+  queuedDL: 'Queued', queuedUP: 'Queued to seed',
+  pausedDL: 'Paused', pausedUP: 'Paused', stoppedDL: 'Stopped', stoppedUP: 'Stopped',
+  checkingDL: 'Checking files', checkingUP: 'Checking files', checkingResumeData: 'Checking resume data',
+  allocating: 'Allocating disk space', moving: 'Moving files',
+  error: 'Error', missingFiles: 'Files missing',
+};
+
+export function transferStatus(transfer) {
+  const progress = Math.max(0, Math.min(1, Number(transfer.progress) || 0));
+  const metadata = transfer.state === 'metaDL' || transfer.state === 'forcedMetaDL';
+  const downloading = ['downloading', 'forcedDL'].includes(transfer.state);
+  const label = downloading && transfer.dlspeed === 0
+    ? 'Awaiting data'
+    : states[transfer.state] || clean(transfer.state) || 'Unknown';
+  return {progress, metadata, downloading, label};
+}
+
+const isCount = value => Number.isInteger(value) && value >= 0;
+export function peerSummary(transfer) {
+  const {num_seeds: seeds, num_leechs: peers} = transfer;
+  if (seeds === 0 && peers === 0) return 'No connected peers';
+  if (!isCount(seeds) && !isCount(peers)) return 'Connected peer count unknown';
+  return [isCount(seeds) ? `${seeds} seeds` : 'seeds unknown', isCount(peers) ? `${peers} leechers` : 'leechers unknown'].join(dot) + ' connected';
+}
+
+export function row(transfer, {frame = 0, animated = false, columns = 80, selected = false, showPath = true} = {}) {
+  const {progress, metadata, downloading, label} = transferStatus(transfer);
+  const complete = progress === 1;
+  const symbol = metadata && animated ? spinner(frame) : complete ? color.good(tick) : ascii ? '-' : '·';
+  const stateLabel = ['error', 'missingFiles'].includes(transfer.state) ? color.bad(label) : color.bold(label);
+  const name = shorten(transfer.name, Math.max(4, columns - 20));
+  const hash = clean(transfer.hash).slice(0, 8);
+  const maxWidth = Math.max(6, Math.min(24, columns - 36));
+  const progressText = metadata ? stateLabel : `${progressBar(progress, maxWidth)}  ${(progress * 100).toFixed(1)}%  ${stateLabel}`;
+  const size = transfer.size > 0 ? transfer.size : transfer.total_size;
+  const speed = `${bytes(transfer.dlspeed)}/s down`;
+  const metrics = [speed, `${bytes(transfer.upspeed)}/s up`];
+  if (downloading && transfer.dlspeed > 0) metrics.push(`ETA ${eta(transfer.eta)}`);
+  const amount = metadata || !(size > 0) ? 'Size unknown' : `${bytes(transfer.completed)} / ${bytes(size)}`;
+  const path = clean(transfer.content_path || transfer.save_path);
+  const prefix = selected ? color.accent('>') : ' ';
+  return [
+    `${prefix} ${symbol} ${color.bold(name)}  ${color.muted('[' + hash + ']')}`,
+    `    ${progressText}`,
+    `    ${[amount, ...metrics].join(dot)}`,
+    ...(columns >= 44 ? [`    ${peerSummary(transfer)}`] : []),
+    ...(showPath && complete && path ? [`    ${path}`] : []),
+  ].join('\n');
+}
+
+export function trackerSummary(tracker) {
+  let name;
+  try { name = new URL(tracker.url).hostname; }
+  catch { name = clean(tracker.url); }
+  const message = clean(tracker.msg);
+  const timedOut = tracker.status === 4 && /timed?\s*out|timeout/i.test(message);
+  const states = ['Disabled', 'Not contacted yet', 'Working', 'Updating', 'Error'];
+  const status = timedOut ? 'Tracker timed out' : states[tracker.status] || 'Status unknown';
+  const seeds = isCount(tracker.num_seeds) ? `${tracker.num_seeds} seeds` : 'Seed count unknown';
+  return [name, status, seeds, message].filter(Boolean).join(dot);
+}
+
+export function detailSummary(transfer) {
+  return [peerSummary(transfer), isCount(transfer.num_complete)
+    ? `${transfer.num_complete} seeds reported in swarm`
+    : 'Seed count unknown'].join(dot);
 }

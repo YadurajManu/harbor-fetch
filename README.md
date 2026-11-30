@@ -4,6 +4,27 @@ A private browser dashboard for submitting magnets, direct torrent URLs and
 `.torrent` files to qBittorrent. It follows progress automatically and serves
 completed files from a dedicated storage directory. Files retain their original quality.
 
+## Install the Swarm CLI
+
+Install Node.js 22.13 or later, Git, and the GitHub CLI. This repository is
+private, so sign in with a GitHub account that has access. Run these commands
+in macOS Terminal or Windows PowerShell:
+
+```sh
+gh auth login
+gh repo clone YadurajManu/harbor-fetch
+cd harbor-fetch
+npm install --global ./web/public/releases/swarm-fetch-cli-0.2.0.tgz
+swarm --version
+swarm setup
+swarm
+```
+
+If you have access to a running Swarm website, you can also download the
+package from `/install` and run `npm install --global ./swarm-fetch-cli-0.2.0.tgz`
+from your download directory. See the [CLI guide](cli/README.md) for engine
+setup, keyboard shortcuts, and `--no-animation`.
+
 ## Install and run
 
 1. Install [qBittorrent](https://www.qbittorrent.org/download) 5.x and

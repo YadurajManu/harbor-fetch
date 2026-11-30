@@ -1,7 +1,20 @@
 # Swarm CLI
 
-Install Node.js 22.13 or later. From this directory run `npm install -g .`.
-After npm publication the registry install command is `npm install -g @swarm-fetch/cli`.
+Install Node.js 22.13 or later, Git, and the GitHub CLI. With access to the
+private repository, run these commands in macOS Terminal or Windows PowerShell:
+
+```sh
+gh auth login
+gh repo clone YadurajManu/harbor-fetch
+cd harbor-fetch
+npm install --global ./web/public/releases/swarm-fetch-cli-0.2.0.tgz
+swarm --version
+swarm setup
+swarm
+```
+
+You can also download the package from the Swarm website's `/install` page and
+run `npm install --global ./swarm-fetch-cli-0.2.0.tgz` in your download folder.
 
 Run `swarm` for the home screen and grouped Transfers, Account, and Setup menus.
 The home screen reports engine status, account sign-in state, queue counts, and
@@ -11,10 +24,13 @@ under Tools → Options → Web UI. Choose a password. Run `swarm setup` and
 enter that Web UI address and credentials. The default is http://127.0.0.1:8080.
 For an existing qBittorrent 5 installation, start at setup.
 
-On macOS, `swarm setup` opens qBittorrent when the local HTTP Web UI is
-unreachable and waits for it to respond. If the Web UI is disabled, enable
+On macOS and Windows, `swarm setup` opens qBittorrent when the local HTTP Web UI
+is unreachable and waits for it to respond. On Windows this uses the standard
+install folders. If the Web UI is disabled, enable
 it in qBittorrent's settings once. Setup reuses a valid saved session for
 the same address and prompts for credentials when a new session is needed.
+When the engine is unreachable or the session expires, the home menu offers a
+recovery action using the saved address. Change the address from **Setup**.
 
     swarm add "C:\Downloads\sample.torrent"
     swarm add "https://example.org/sample.torrent"
@@ -22,10 +38,18 @@ the same address and prompts for credentials when a new session is needed.
     swarm list
 
 Quote magnets when pasting them in PowerShell. Downloads stay in the engine’s
-configured download folder. The transfer view shows progress, state, peers,
-speed, and ETA. Ctrl+C closes the live view and leaves the engine running.
-Redirecting output produces a static snapshot. Set `NO_COLOR=1` to disable
-colors or `SWARM_ASCII=1` for an ASCII-only mark, spinner, and progress bar.
+configured download folder. In `swarm watch`, use **↑/↓** to select a transfer,
+**Enter** for details, **↑/↓** to scroll trackers, **Esc** to return to the queue,
+and **Q** to close the view. When adding a transfer in a terminal, Swarm opens
+its details as soon as qBittorrent lists it. A temporary qBittorrent tag helps
+match delayed imports and older engine responses. If you close the view before
+an import appears, you may see its `swarm-cli-…` tag later in qBittorrent.
+
+The detail view distinguishes connected peers from reported swarm seed counts.
+Redirected output produces a single snapshot without terminal control codes.
+Run `swarm --no-animation` or `swarm watch --no-animation` to disable spinners
+while keeping live data updates. Set `NO_COLOR=1` for no color or
+`SWARM_ASCII=1` for ASCII icons and bars.
 
 ## Accounts
 
